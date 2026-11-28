@@ -162,7 +162,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       - name: Queue the next threshold
-        if: success() && needs.benchmark.result == 'success' && inputs.end_clients > inputs.clients
+        if: success() && needs.benchmark.result == 'success' && fromJSON(format('{0}', inputs.end_clients)) > fromJSON(format('{0}', inputs.clients))
         env:
           GH_TOKEN: ${{ github.token }}
           BROKER_URL: ${{ inputs.broker_url }}
