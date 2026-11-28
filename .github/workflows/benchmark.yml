@@ -1,4 +1,5 @@
 name: Broker benchmark
+run-name: Broker benchmark (${{ inputs.clients }} clients)
 
 on:
   workflow_dispatch:
@@ -12,6 +13,10 @@ on:
         required: true
         type: number
         default: 50
+      end_clients:
+        description: Last threshold in a 50-client ramp (0 runs one threshold)
+        type: number
+        default: 0
       bytes_per_client:
         description: Bytes uploaded and read back per client
         required: true
@@ -42,12 +47,17 @@ jobs:
       - name: Validate workload
         env:
           CLIENTS: ${{ inputs.clients }}
+          END_CLIENTS: ${{ inputs.end_clients }}
           TRANSFERS: ${{ inputs.payload_parallelism }}
           BYTES_PER_CLIENT: ${{ inputs.bytes_per_client }}
         run: |
           [[ "$CLIENTS" =~ ^[1-9][0-9]{0,3}$ && "$CLIENTS" -ge 4 && "$CLIENTS" -le 2000 ]]
           [[ "$TRANSFERS" =~ ^[1-9][0-9]{0,3}$ && "$TRANSFERS" -ge 4 && "$TRANSFERS" -le 1000 ]]
           [[ "$BYTES_PER_CLIENT" =~ ^[1-9][0-9]*$ ]]
+          [[ "$END_CLIENTS" =~ ^(0|[1-9][0-9]{0,3})$ ]]
+          if (( END_CLIENTS != 0 )); then
+            (( END_CLIENTS >= CLIENTS && END_CLIENTS <= 2000 && (END_CLIENTS - CLIENTS) % 50 == 0 ))
+          fi
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
@@ -117,10 +127,12 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-
   report:
     if: always() && github.ref == 'refs/heads/main'
     needs: benchmark
+    permissions:
+      actions: write
+      contents: read
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -149,3 +161,17 @@ jobs:
           path: ${{ runner.temp }}/combined/
           if-no-files-found: ignore
           retention-days: 7
+      - name: Queue the next threshold
+        if: success() && needs.benchmark.result == 'success' && inputs.end_clients > inputs.clients
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BROKER_URL: ${{ inputs.broker_url }}
+          CLIENTS: ${{ inputs.clients }}
+          END_CLIENTS: ${{ inputs.end_clients }}
+          BYTES_PER_CLIENT: ${{ inputs.bytes_per_client }}
+          TRANSFERS: ${{ inputs.payload_parallelism }}
+        run: |
+          next=$((CLIENTS + 50))
+          gh workflow run benchmark.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f broker_url="$BROKER_URL" -f clients="$next" -f end_clients="$END_CLIENTS" \
+            -f bytes_per_client="$BYTES_PER_CLIENT" -f payload_parallelism="$TRANSFERS"

@@ -88,13 +88,14 @@ least 128 MiB since the last trim. Each trim logs RSS before and after the call.
 Dispatch **Broker benchmark** with a WebSocket endpoint, a total client count
 from 4 through 2,000, and the bytes per client. Four runners split that count
 and wait at the same load barrier. The payload cap defaults to 48 across all
-four runners. Dispatch one run per threshold, and use **Re-run all jobs** to
-retry a threshold so all four runners share a fresh seed.
+four runners. Set `end_clients` to queue the next threshold in increments of
+50 after all four runners and the combined report pass. Use **Re-run all jobs**
+to retry a threshold so all four runners share a fresh seed.
 
 ```sh
 gh workflow run benchmark.yml --repo Midwess/defuse \
   -f broker_url=wss://files.example.com \
-  -f clients=1550 -f bytes_per_client=25165824
+  -f clients=1550 -f end_clients=2000 -f bytes_per_client=25165824
 ```
 
 The workflow uploads each runner's report and a combined `event.csv` and
