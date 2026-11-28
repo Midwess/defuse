@@ -53,7 +53,8 @@ docker build -t defuse-broker .
 The Broker image workflow builds and publishes `linux/amd64` on Docker Hub.
 It runs when release files change on `main`, or when dispatched manually.
 Update `engine.ref` to release a new engine revision. Publishing uses the
-repository secret `DOCKER_HUB_ACCESS_TOKEN`.
+Actions secret `DOCKER_HUB_ACCESS_TOKEN`. Set `DOCKER_HUB_USERNAME` as an
+Actions secret or variable if the token uses a different account.
 
 The separate [benchmark workflow](bench/railway/README.md) runs four load
 generators against a broker you specify.
