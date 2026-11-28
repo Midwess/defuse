@@ -194,17 +194,37 @@ impl Runner {
                 self.wait_for_marker(&session.fs, self.shard - 1, b"runner-fixture-ready", &token)
                     .await?;
             }
+            let mut attempts = 0;
+            let root = loop {
+                scenario::begin(&session.fs, &token).await?;
+                let node = session
+                    .fs
+                    .create_directory(0, name.as_bytes(), 0o700, scenario::operation().0, &token)
+                    .await?;
+                match scenario::publish(&session.fs, &token).await {
+                    Ok(()) => break node.inode.0,
+                    Err(error)
+                        if attempts < 4
+                            && matches!(
+                                error.downcast_ref::<Error>(),
+                                Some(Error::Conflict { .. })
+                            ) =>
+                    {
+                        attempts += 1;
+                        session.fs.abort_draft(&token).await?;
+                    }
+                    Err(error) => return Err(error.context("publishing the runner fixture root")),
+                }
+            };
             scenario::begin(&session.fs, &token).await?;
-            let root = session
-                .fs
-                .create_directory(0, name.as_bytes(), 0o700, scenario::operation().0, &token)
-                .await?
-                .inode
-                .0;
             let mut children = Vec::with_capacity(count);
             for id in 0..count {
                 if id != 0 && id % 64 == 0 {
-                    scenario::publish(&session.fs, &token).await?;
+                    scenario::publish(&session.fs, &token)
+                        .await
+                        .map_err(|error| {
+                            error.context(format!("publishing fixture children before index {id}"))
+                        })?;
                     scenario::begin(&session.fs, &token).await?;
                 }
                 let node = session
@@ -231,7 +251,9 @@ impl Runner {
                     )
                     .await?;
             }
-            scenario::publish(&session.fs, &token).await?;
+            scenario::publish(&session.fs, &token)
+                .await
+                .map_err(|error| error.context("publishing the completed runner fixture"))?;
             Ok(children)
         }
         .await;

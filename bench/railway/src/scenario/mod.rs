@@ -147,15 +147,30 @@ pub async fn begin(fs: &Elastic, token: &CancellationToken) -> Result<()> {
 pub async fn publish(fs: &Elastic, token: &CancellationToken) -> Result<()> {
     if let Some(draft) = fs.active_draft() {
         let attempt = operation();
-        fs.commit(
-            CommitDraft {
-                draft: draft.clone(),
-                attempt,
-                retry: false,
-            },
-            token,
-        )
-        .await?;
+        let result = fs
+            .commit(
+                CommitDraft {
+                    draft: draft.clone(),
+                    attempt,
+                    retry: false,
+                },
+                token,
+            )
+            .await;
+        if let Err(Error::Conflict { report }) = &result {
+            let conflict = report
+                .conflicts
+                .first()
+                .map(|item| (item.inode.0, item.code));
+            let details = format!(
+                "publication conflicted on {} operations; first inode and code: {conflict:?}",
+                report.failed_count
+            );
+            return result
+                .map(|_| ())
+                .map_err(|error| anyhow::Error::new(error).context(details));
+        }
+        result?;
         let status = fs
             .commit_status(
                 CommitStatus {
