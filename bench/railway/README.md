@@ -83,9 +83,25 @@ seconds and again after four idle minutes. While the broker remains idle, it
 checks RSS every 30 seconds and trims again if background work has added at
 least 128 MiB since the last trim. Each trim logs RSS before and after the call.
 
-For a hosted run, dispatch the Broker benchmark workflow with an explicit
-WebSocket endpoint and workload size. Each runner uploads its CSV and Markdown
-summary as a workflow artifact.
+## Run on GitHub Actions
+
+Dispatch **Broker benchmark** with a WebSocket endpoint, a total client count
+from 4 through 2,000, and the bytes per client. Four runners split that count
+and wait at the same load barrier. The payload cap defaults to 48 across all
+four runners. Dispatch one run per threshold, and use **Re-run all jobs** to
+retry a threshold so all four runners share a fresh seed.
+
+```sh
+gh workflow run benchmark.yml --repo Midwess/defuse \
+  -f broker_url=wss://files.example.com \
+  -f clients=1550 -f bytes_per_client=25165824
+```
+
+The workflow uploads each runner's report and a combined `event.csv` and
+`summarize.md`. The combined report includes bulk throughput, broker RPC
+latency, and missing or failed runners. GitHub runs against the supplied
+endpoint collect client-side telemetry. The Railway CLI mode above also
+collects broker CPU, memory, network, and cleanup logs.
 
 Use `--seed` to repeat the payload pattern and `--scenario-offset` to isolate a
 catalog case. The actions in `scenario/catalog.rs` are sequences of

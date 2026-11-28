@@ -8,20 +8,19 @@ on:
         required: true
         type: string
       clients:
-        description: Client count, or comma-separated thresholds with one runner
+        description: Total concurrent clients across four runners
         required: true
-        type: string
-        default: '50'
+        type: number
+        default: 50
       bytes_per_client:
         description: Bytes uploaded and read back per client
         required: true
         type: string
         default: '25165824'
-      runners:
-        description: Number of synchronized runners
-        type: choice
-        options: ['1', '2', '3']
-        default: '1'
+      payload_parallelism:
+        description: Total simultaneous payload tasks across all four runners
+        type: number
+        default: 48
 
 permissions:
   contents: read
@@ -36,10 +35,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.runners == '3' && '[0,1,2]' || inputs.runners == '2' && '[0,1]' || '[0]') }}
+        shard: [0, 1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
+      - name: Validate workload
+        env:
+          CLIENTS: ${{ inputs.clients }}
+          TRANSFERS: ${{ inputs.payload_parallelism }}
+          BYTES_PER_CLIENT: ${{ inputs.bytes_per_client }}
+        run: |
+          [[ "$CLIENTS" =~ ^[1-9][0-9]{0,3}$ && "$CLIENTS" -ge 4 && "$CLIENTS" -le 2000 ]]
+          [[ "$TRANSFERS" =~ ^[1-9][0-9]{0,3}$ && "$TRANSFERS" -ge 4 && "$TRANSFERS" -le 1000 ]]
+          [[ "$BYTES_PER_CLIENT" =~ ^[1-9][0-9]*$ ]]
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
@@ -81,17 +89,17 @@ jobs:
           BROKER_URL: ${{ inputs.broker_url }}
           CLIENTS: ${{ inputs.clients }}
           BYTES_PER_CLIENT: ${{ inputs.bytes_per_client }}
-          SHARDS: ${{ inputs.runners }}
+          TRANSFERS: ${{ inputs.payload_parallelism }}
           SHARD: ${{ matrix.shard }}
         run: |
           ulimit -n 8192
-          transfers=$((48 * (SHARD + 1) / SHARDS - 48 * SHARD / SHARDS))
+          transfers=$((TRANSFERS * (SHARD + 1) / 4 - TRANSFERS * SHARD / 4))
           engine/target/release/defuse-bench-railway \
             --broker "$BROKER_URL" \
             --clients="$CLIENTS" \
             --bytes-per-client="$BYTES_PER_CLIENT" \
             --ram-mib 4096 --payload-parallelism "$transfers" \
-            --shards "$SHARDS" --shard "$SHARD" \
+            --shards 4 --shard "$SHARD" \
             --seed "$((GITHUB_RUN_ID * 1000 + GITHUB_RUN_ATTEMPT))" \
             --report-dir "$RUNNER_TEMP/defuse-benchmark"
       - name: Write job summary
@@ -104,7 +112,40 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: defuse-benchmark-report-${{ matrix.shard }}
+          name: defuse-benchmark-${{ github.run_attempt }}-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/defuse-benchmark/
+          if-no-files-found: ignore
+          retention-days: 7
+
+
+  report:
+    if: always() && github.ref == 'refs/heads/main'
+    needs: benchmark
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: defuse-benchmark-${{ github.run_attempt }}-shard-*
+          path: ${{ runner.temp }}/shards
+      - name: Combine runner reports
+        if: always()
+        env:
+          CLIENTS: ${{ inputs.clients }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          result=0
+          python3 bench/railway/merge-reports.py "$CLIENTS" "$ATTEMPT" "$RUNNER_TEMP/shards" "$RUNNER_TEMP/combined" || result=$?
+          if [[ -f "$RUNNER_TEMP/combined/summarize.md" ]]; then
+            cat "$RUNNER_TEMP/combined/summarize.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$result"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: defuse-benchmark-report-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/combined/
           if-no-files-found: ignore
           retention-days: 7

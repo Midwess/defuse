@@ -52,7 +52,7 @@ struct Args {
     ram_mib: u32,
     #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u32).range(1..=1000))]
     payload_parallelism: u32,
-    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=3))]
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=4))]
     shards: u32,
     #[arg(long, default_value_t = 0)]
     shard: u32,
