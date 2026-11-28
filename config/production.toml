@@ -3,11 +3,12 @@ http_connection_limit = 512
 websocket_session_limit = 2048
 listen = "$DEFUSE_BROKER_LISTEN"
 manifest_poll_interval_secs = 5
+flush_interval_secs = 15
 metadata_compaction_parallelism = 2
 compression = "zstd"
 metadata_cache_min_mib = 32
 metadata_cache_max_mib = 256
-metadata_cache_idle_secs = 240
+metadata_cache_idle_secs = 60
 
 [broker.drafts]
 recovery_window_secs = 259200
@@ -28,6 +29,7 @@ repack_small_segments = false
 
 [broker.persistent]
 data_dir = "${HOME}/.local/share/defuse/wal"
+wal_flush_interval_ms = 1000
 
 [broker.storage]
 url = "$DEFUSE_S3_URL"
