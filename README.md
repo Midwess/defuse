@@ -50,9 +50,10 @@ access. From the root of this repository, run:
 docker build -t defuse-broker .
 ```
 
-CI builds for Linux on amd64 and arm64. See [the Railway benchmark](bench/railway/README.md)
-to run a load test with Elastic.
+The Broker image workflow builds and publishes `linux/amd64` on Docker Hub.
+It runs when release files change on `main`, or when dispatched manually.
+Update `engine.ref` to release a new engine revision. Publishing uses the
+repository secret `DOCKER_HUB_ACCESS_TOKEN`.
 
-The Broker image workflow builds on pushes to `main`. To build from a new
-engine revision, update `engine.ref`. To publish both platforms, dispatch the
-workflow with `publish` enabled and a repository `DOCKER_HUB_ACCESS_TOKEN`.
+The separate [benchmark workflow](bench/railway/README.md) runs four load
+generators against a broker you specify.
