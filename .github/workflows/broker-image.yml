@@ -21,6 +21,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  DOCKER_BUILD_RECORD_UPLOAD: 'false'
+  DOCKER_BUILD_SUMMARY: 'false'
+
 jobs:
   build:
     if: github.ref == 'refs/heads/main'
@@ -44,12 +48,23 @@ jobs:
           revision=$(cat engine.ref)
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
-      - name: Check out the private engine
+      - name: Check out the private engine with the organization key
+        id: checkout_engine
+        continue-on-error: true
         uses: actions/checkout@v5
         with:
           repository: Midwess/Defused
           ref: ${{ steps.engine.outputs.revision }}
           ssh-key: ${{ secrets.GIT_SSH_PRIVATE_KEY }}
+          persist-credentials: false
+          path: engine
+      - name: Check out the private engine with the read-only deploy key
+        if: steps.checkout_engine.outcome == 'failure'
+        uses: actions/checkout@v5
+        with:
+          repository: Midwess/Defused
+          ref: ${{ steps.engine.outputs.revision }}
+          ssh-key: ${{ secrets.DEFUSE_ENGINE_READ_KEY }}
           persist-credentials: false
           path: engine
       - uses: docker/setup-buildx-action@v4
