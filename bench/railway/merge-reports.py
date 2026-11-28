@@ -6,7 +6,10 @@ from pathlib import Path
 
 
 RUNNERS = 4
-PHASES = ("bulk-write", "bulk-flush", "bulk-publish", "bulk-cold-read")
+PHASES = (
+    "bulk-write", "bulk-flush", "bulk-publish", "bulk-cold-read",
+    "controller-write", "controller-flush", "controller-sequential-read", "controller-repeat-read",
+)
 MIB = 1024 * 1024
 
 
@@ -106,7 +109,7 @@ def merge(args):
             "",
             "Throughput uses the shared time window for each phase.",
             "",
-            "| Bulk phase | Operations | MiB | MiB/s |",
+            "| Phase | Operations | MiB | MiB/s |",
             "| --- | ---: | ---: | ---: |",
         ]
         for name in PHASES:

@@ -130,6 +130,7 @@ impl Runner {
             write_concurrency: NonZeroU8::MIN,
             read_ahead: false,
             storage_io: Default::default(),
+            io_controller: Default::default(),
             broker_url: endpoint,
             cache: CacheConfig {
                 dir: "ram".into(),
@@ -394,6 +395,8 @@ impl Runner {
                 .clone()
                 .scope(scenario::execute(scenario::plan(index), &ctx))
                 .await?;
+            self.exercise_io_controller(&session, count, id, index, root, token)
+                .await?;
             session.slots.evict_disposable(token).await?;
             self.write_bulk(&session, count, id, index, root, token)
                 .await
@@ -403,6 +406,108 @@ impl Runner {
         let inode = result.and_then(|inode| closed.map(|()| inode))?;
         self.read_bulk(count, id, index, inode, token).await?;
         Ok(self.bytes)
+    }
+
+    async fn exercise_io_controller(
+        &self,
+        session: &Session,
+        clients: usize,
+        id: usize,
+        index: usize,
+        root: u64,
+        token: &CancellationToken,
+    ) -> Result<()> {
+        const FRAME: usize = 32 * 1024;
+        const FRAMES: usize = 8;
+        let _permit = self.payload.acquire().with_cancel(token).await??;
+        let fs = &session.fs;
+        scenario::begin(fs, token).await?;
+        let node = fs
+            .create_file(
+                root,
+                b"io-controller",
+                0o600,
+                scenario::operation().0,
+                token,
+            )
+            .await?;
+        let handle = fs
+            .open_file(node.inode.0, Access::ReadWrite, token)
+            .await?
+            .handle;
+        let writer = fs.writer()?;
+        let seed = self.seed ^ (id as u64).rotate_left(36);
+        let data = scenario::payload(seed, FRAME * FRAMES);
+        let start = Instant::now();
+        let result = async {
+            let initial = scenario::payload(!seed, FRAME);
+            let mut attempt = fs.operation_attempt(scenario::operation())?;
+            writer
+                .write(handle, 0, initial, &mut attempt, token)
+                .await?;
+            for offset in (0..data.len()).step_by(FRAME) {
+                let mut attempt = fs.operation_attempt(scenario::operation())?;
+                writer
+                    .write(
+                        handle,
+                        offset as u64,
+                        data.slice(offset..offset + FRAME),
+                        &mut attempt,
+                        token,
+                    )
+                    .await?;
+            }
+            Ok(())
+        }
+        .await;
+        self.log(
+            clients,
+            id,
+            index,
+            "controller-write",
+            (data.len() + FRAME) as u64,
+            start,
+            &result,
+        );
+        result?;
+
+        let start = Instant::now();
+        let result = fs.flush(token).await.map_err(anyhow::Error::from);
+        self.log(
+            clients,
+            id,
+            index,
+            "controller-flush",
+            data.len() as u64,
+            start,
+            &result,
+        );
+        result?;
+
+        for phase in ["controller-sequential-read", "controller-repeat-read"] {
+            let start = Instant::now();
+            let result = async {
+                for offset in (0..data.len()).step_by(FRAME) {
+                    let range = ByteRange {
+                        offset: offset as u64,
+                        length: FRAME as u64,
+                    };
+                    let received = fs.read(handle, range, token).await?;
+                    ensure!(
+                        received.as_ref() == &data[offset..offset + FRAME],
+                        "controller bytes differed at offset {offset}"
+                    );
+                }
+                Ok(())
+            }
+            .await;
+            self.log(clients, id, index, phase, data.len() as u64, start, &result);
+            result?;
+        }
+        writer.close(token).await?;
+        scenario::publish(fs, token).await?;
+        fs.close_file(handle.0, token).await?;
+        Ok(())
     }
 
     async fn write_bulk(
