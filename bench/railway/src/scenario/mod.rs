@@ -144,6 +144,11 @@ pub async fn begin(fs: &Elastic, token: &CancellationToken) -> Result<()> {
     Ok(())
 }
 
+pub(super) async fn flush(fs: &Elastic, token: &CancellationToken) -> Result<()> {
+    while fs.flush(token).await? == defuse_elastic::FlushStatus::Pending {}
+    Ok(())
+}
+
 pub async fn publish(fs: &Elastic, token: &CancellationToken) -> Result<()> {
     if let Some(draft) = fs.active_draft() {
         let attempt = operation();
@@ -509,7 +514,7 @@ async fn execute_event(
             fs.close_file(h.0, token).await?;
         }
         UserFlush => {
-            fs.flush(token).await?;
+            flush(fs, token).await?;
             if fs.active_draft().is_some() {
                 fs.draft_status(token).await?;
             }

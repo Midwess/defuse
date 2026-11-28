@@ -45,11 +45,8 @@ virtual_hosted_style_request = "false"
 
 [elastic]
 broker_url = "$DEFUSE_BROKER_URL"
-sync_writes = false
-ignore_fsync = false
 write_concurrency = 3
 read_ahead = true
-flush_interval_secs = 10
 
 [elastic.storage_io]
 read_concurrency = 20

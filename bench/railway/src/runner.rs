@@ -125,8 +125,6 @@ impl Runner {
             Duration::from_secs(30),
         ));
         let config = ElasticConfig {
-            sync_writes: false,
-            ignore_fsync: false,
             write_concurrency: NonZeroU8::MIN,
             read_ahead: false,
             storage_io: Default::default(),
@@ -137,7 +135,6 @@ impl Runner {
                 disk_size_gb: CACHE_BYTES as f64 / 1_000_000_000.0,
                 memory_size_gb: 0.001,
             },
-            flush_interval_secs: 3600,
         };
         let fs = Elastic::connect(
             config,
@@ -494,7 +491,11 @@ impl Runner {
         result?;
 
         let start = Instant::now();
-        let result = fs.flush(token).await.map_err(anyhow::Error::from);
+        let result = async {
+            while fs.flush_file(handle, token).await? == defuse_elastic::FlushStatus::Pending {}
+            Ok(())
+        }
+        .await;
         self.log(
             clients,
             id,
@@ -601,10 +602,13 @@ impl Runner {
             let bytes = result?;
             let start = Instant::now();
             let result = async {
-                let mut result = fs.flush(&step).await;
+                let mut result = scenario::flush(fs, &step).await;
                 if matches!(
-                    result,
-                    Err(Error::Rejected {
+                    result
+                        .as_ref()
+                        .err()
+                        .and_then(|error| error.downcast_ref::<Error>()),
+                    Some(Error::Rejected {
                         code: defuse_elastic::types::ErrorCode::StaleWrite
                     })
                 ) {
@@ -614,9 +618,9 @@ impl Runner {
                             .await;
                     self.log(count, id, index, "bulk-replay-write", n, retry, &replay);
                     replay?;
-                    result = fs.flush(&step).await;
+                    result = scenario::flush(fs, &step).await;
                 }
-                result.map_err(anyhow::Error::from)
+                result
             }
             .with_cancel(token)
             .await?;
