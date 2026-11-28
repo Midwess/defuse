@@ -1,0 +1,63 @@
+[broker]
+http_connection_limit = 512
+websocket_session_limit = 2048
+listen = "$DEFUSE_BROKER_LISTEN"
+manifest_poll_interval_secs = 5
+metadata_compaction_parallelism = 2
+compression = "zstd"
+metadata_cache_min_mib = 32
+metadata_cache_max_mib = 256
+metadata_cache_idle_secs = 240
+
+[broker.drafts]
+recovery_window_secs = 259200
+cleanup_interval_secs = 30
+
+[broker.commit_receipts]
+cleanup_interval_secs = 60
+
+[broker.reclaim]
+hot_scan_min_interval = 900
+cold_scan_interval = 86400
+scan_page_min_interval = 30
+download_bytes_per_second = 10000000
+s3_cleanup_interval_secs = 10800
+partial_upload_timeout_secs = 259200
+repack_min_dead_percent = 80
+repack_small_segments = false
+
+[broker.persistent]
+data_dir = "${HOME}/.local/share/defuse/wal"
+
+[broker.storage]
+url = "$DEFUSE_S3_URL"
+encryption_password = "$DEFUSE_ENCRYPTION_PASSWORD"
+
+[broker.aws]
+endpoint = "$AWS_ENDPOINT_URL"
+default_region = "$AWS_DEFAULT_REGION"
+access_key_id = "$AWS_ACCESS_KEY_ID"
+secret_access_key = "$AWS_SECRET_ACCESS_KEY"
+allow_http = "false"
+virtual_hosted_style_request = "false"
+
+[elastic]
+broker_url = "$DEFUSE_BROKER_URL"
+sync_writes = false
+ignore_fsync = false
+write_concurrency = 3
+read_ahead = true
+flush_interval_secs = 10
+
+[elastic.storage_io]
+read_concurrency = 20
+upload_concurrency = 4
+batch_bytes = 1048576
+batch_delay_ms = 2
+buffered_bytes = 8388608
+pending_submissions = 256
+
+[elastic.cache]
+dir = "${HOME}/.cache/defuse/elastic"
+disk_size_gb = 10.0
+memory_size_gb = 0.25

@@ -1,0 +1,99 @@
+name: Broker benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      broker_url:
+        description: WebSocket endpoint to test
+        required: true
+        type: string
+      clients:
+        description: Client count, or comma-separated thresholds with one runner
+        required: true
+        type: string
+        default: '50'
+      bytes_per_client:
+        description: Bytes uploaded and read back per client
+        required: true
+        type: string
+        default: '25165824'
+      runners:
+        description: Number of synchronized runners
+        type: choice
+        options: ['1', '2', '3']
+        default: '1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: broker-benchmark
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.runners == '3' && '[0,1,2]' || inputs.runners == '2' && '[0,1]' || '[0]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Read engine revision
+        id: engine
+        run: |
+          revision=$(cat engine.ref)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+      - name: Check out the private engine
+        uses: actions/checkout@v5
+        with:
+          repository: Midwess/Defused
+          ref: ${{ steps.engine.outputs.revision }}
+          ssh-key: ${{ secrets.GIT_SSH_PRIVATE_KEY }}
+          persist-credentials: false
+          path: engine
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build benchmark
+        run: |
+          mkdir -p engine/bench
+          cp -R bench/railway engine/bench/
+          cd engine
+          sh bench/railway/attach-workspace.sh
+          cargo build --locked --release -p defuse-bench-railway
+      - name: Run the RAM-backed clients
+        env:
+          BROKER_URL: ${{ inputs.broker_url }}
+          CLIENTS: ${{ inputs.clients }}
+          BYTES_PER_CLIENT: ${{ inputs.bytes_per_client }}
+          SHARDS: ${{ inputs.runners }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          ulimit -n 8192
+          transfers=$((48 * (SHARD + 1) / SHARDS - 48 * SHARD / SHARDS))
+          engine/target/release/defuse-bench-railway \
+            --broker "$BROKER_URL" \
+            --clients="$CLIENTS" \
+            --bytes-per-client="$BYTES_PER_CLIENT" \
+            --ram-mib 4096 --payload-parallelism "$transfers" \
+            --shards "$SHARDS" --shard "$SHARD" \
+            --seed "$((GITHUB_RUN_ID * 1000 + GITHUB_RUN_ATTEMPT))" \
+            --report-dir "$RUNNER_TEMP/defuse-benchmark"
+      - name: Write job summary
+        if: always()
+        run: |
+          report="$RUNNER_TEMP/defuse-benchmark/summarize.md"
+          if [[ -f "$report" ]]; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: defuse-benchmark-report-${{ matrix.shard }}
+          path: ${{ runner.temp }}/defuse-benchmark/
+          if-no-files-found: ignore
+          retention-days: 7

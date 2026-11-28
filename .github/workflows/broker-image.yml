@@ -1,0 +1,123 @@
+name: Broker image
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the broker image to Docker Hub
+        type: boolean
+        default: false
+      benchmark_image:
+        description: Build the Railway benchmark worker image
+        type: boolean
+        default: false
+
+concurrency:
+  group: broker-image-main
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            platform: linux/amd64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            platform: linux/arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Read engine revision
+        id: engine
+        run: |
+          revision=$(cat engine.ref)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+      - name: Check out the private engine
+        uses: actions/checkout@v5
+        with:
+          repository: Midwess/Defused
+          ref: ${{ steps.engine.outputs.revision }}
+          ssh-key: ${{ secrets.GIT_SSH_PRIVATE_KEY }}
+          persist-credentials: false
+          path: engine
+      - uses: docker/setup-buildx-action@v4
+      - name: Log in to Docker Hub
+        if: inputs.publish
+        uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKER_HUB_USERNAME || 'midwesshub' }}
+          password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
+      - name: Build and smoke-test broker
+        id: image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          provenance: false
+          labels: org.opencontainers.image.revision=${{ steps.engine.outputs.revision }}
+          outputs: ${{ inputs.publish && 'type=image,name=midwesshub/defuse-broker,push-by-digest=true,name-canonical=true,push=true' || 'type=cacheonly' }}
+      - name: Record image digest
+        if: inputs.publish
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/$ARCH"
+      - uses: actions/upload-artifact@v7
+        if: inputs.publish
+        with:
+          name: broker-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 1
+      - name: Build the benchmark worker
+        if: inputs.benchmark_image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: bench/railway/Dockerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=cacheonly
+
+  publish:
+    if: github.ref == 'refs/heads/main' && inputs.publish
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: broker-digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKER_HUB_USERNAME || 'midwesshub' }}
+          password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
+      - name: Publish both platforms
+        run: |
+          revision=$(cat engine.ref)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          read -r amd64 < "$RUNNER_TEMP/digests/amd64"
+          read -r arm64 < "$RUNNER_TEMP/digests/arm64"
+          image=midwesshub/defuse-broker
+          docker buildx imagetools create \
+            --tag "$image:latest" \
+            --tag "$image:sha-$revision" \
+            "$image@$amd64" "$image@$arm64"

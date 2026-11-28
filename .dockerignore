@@ -1,0 +1,17 @@
+**
+!engine/
+!engine/Cargo.toml
+!engine/Cargo.lock
+!engine/crates/
+!engine/crates/**
+!engine/LICENSES/
+!engine/LICENSES/AGPL-3.0-only.txt
+!bench/
+!bench/railway/
+!bench/railway/**
+!config/
+!config/production.toml
+**/node_modules
+**/target
+**/dist
+**/.DS_Store
