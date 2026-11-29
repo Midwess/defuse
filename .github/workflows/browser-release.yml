@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_web:
-        description: Publish the x86-64 web image to Docker Hub
+        description: Publish AMD64 and ARM64 web images to Docker Hub
         type: boolean
         default: false
       publish_npm:
@@ -180,13 +180,22 @@ jobs:
           }
           JS
 
-  publish-web:
+  build-web-image:
     if: inputs.publish_web
     needs: build
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     env:
       REVISION: ${{ needs.build.outputs.revision }}
       IMAGE: midwesshub/defuse-web
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -196,15 +205,15 @@ jobs:
           name: web-assets
           path: engine/web/dist
       - uses: docker/setup-buildx-action@v4
-      - name: Build the x86-64 web image
+      - name: Build the web image
         run: |
-          docker buildx build --platform linux/amd64 --file Dockerfile.web --load \
+          docker buildx build --platform "linux/$ARCH" --file Dockerfile.web --load \
             --label "org.opencontainers.image.revision=$REVISION" \
-            --tag "$IMAGE:sha-$REVISION" --tag "$IMAGE:latest" .
+            --tag "$IMAGE:sha-$REVISION-$ARCH" .
       - name: Smoke-test runtime broker configuration and static assets
         run: |
           docker run -d --name defuse-web-smoke -p 127.0.0.1:18080:8080 \
-            -e BROKER_URL=wss://broker.example.test "$IMAGE:latest"
+            -e BROKER_URL=wss://broker.example.test "$IMAGE:sha-$REVISION-$ARCH"
           trap 'status=$?; if (( status != 0 )); then docker logs defuse-web-smoke; fi; docker rm -f defuse-web-smoke >/dev/null; exit "$status"' EXIT
           curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-max-time 30 \
             http://127.0.0.1:18080/defuse-config.js -o "$RUNNER_TEMP/web-config.js"
@@ -220,7 +229,26 @@ jobs:
         with:
           username: ${{ secrets.DOCKER_HUB_USERNAME || vars.DOCKER_HUB_USERNAME || 'midwesshub' }}
           password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
-      - name: Publish the web image
+      - name: Publish the architecture image
         run: |
-          docker push "$IMAGE:sha-$REVISION"
-          docker push "$IMAGE:latest"
+          docker push "$IMAGE:sha-$REVISION-$ARCH"
+
+  publish-web:
+    if: inputs.publish_web
+    needs: [build, build-web-image]
+    runs-on: ubuntu-24.04
+    env:
+      IMAGE: midwesshub/defuse-web
+      REVISION: ${{ needs.build.outputs.revision }}
+    steps:
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKER_HUB_USERNAME || vars.DOCKER_HUB_USERNAME || 'midwesshub' }}
+          password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
+      - name: Publish the multi-platform web image
+        run: |
+          docker buildx imagetools create --tag "$IMAGE:sha-$REVISION" --tag "$IMAGE:latest" \
+            "$IMAGE:sha-$REVISION-amd64" "$IMAGE:sha-$REVISION-arm64"
+          docker buildx imagetools inspect --raw "$IMAGE:latest" | \
+            jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64","arm64"]'

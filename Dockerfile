@@ -5,7 +5,7 @@ WORKDIR /build
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends cmake libjemalloc2 \
-    && install -D -m 0755 /usr/lib/x86_64-linux-gnu/libjemalloc.so.2 /out/libjemalloc.so.2 \
+    && install -D -m 0755 "$(dpkg-query -L libjemalloc2 | sed -n '/\/libjemalloc\.so\.2$/p')" /out/libjemalloc.so.2 \
     && rm -rf /var/lib/apt/lists/*
 
 RUN cargo install cargo-chef --version 0.1.78 --locked

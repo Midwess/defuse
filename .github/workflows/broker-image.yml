@@ -23,9 +23,19 @@ env:
   DOCKER_BUILD_SUMMARY: 'false'
 
 jobs:
-  release:
+  build:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    outputs:
+      revision: ${{ steps.engine.outputs.revision }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -61,20 +71,37 @@ jobs:
         with:
           username: ${{ secrets.DOCKER_HUB_USERNAME || vars.DOCKER_HUB_USERNAME || 'midwesshub' }}
           password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
-      - name: Build and smoke-test the x86-64 image
+      - name: Build and smoke-test the broker image
         uses: docker/build-push-action@v7
         with:
           context: .
-          platforms: linux/amd64
+          platforms: linux/${{ matrix.arch }}
           provenance: false
           load: true
           labels: org.opencontainers.image.revision=${{ steps.engine.outputs.revision }}
-          tags: |
-            midwesshub/defuse-broker:latest
-            midwesshub/defuse-broker:sha-${{ steps.engine.outputs.revision }}
-      - name: Publish the x86-64 image
+          tags: midwesshub/defuse-broker:sha-${{ steps.engine.outputs.revision }}-${{ matrix.arch }}
+      - name: Publish the architecture image
         env:
           REVISION: ${{ steps.engine.outputs.revision }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          docker push "midwesshub/defuse-broker:sha-$REVISION"
-          docker push midwesshub/defuse-broker:latest
+          docker push "midwesshub/defuse-broker:sha-$REVISION-$ARCH"
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    env:
+      IMAGE: midwesshub/defuse-broker
+      REVISION: ${{ needs.build.outputs.revision }}
+    steps:
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKER_HUB_USERNAME || vars.DOCKER_HUB_USERNAME || 'midwesshub' }}
+          password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
+      - name: Publish the multi-platform broker image
+        run: |
+          docker buildx imagetools create --tag "$IMAGE:sha-$REVISION" --tag "$IMAGE:latest" \
+            "$IMAGE:sha-$REVISION-amd64" "$IMAGE:sha-$REVISION-arm64"
+          docker buildx imagetools inspect --raw "$IMAGE:latest" | \
+            jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64","arm64"]'
