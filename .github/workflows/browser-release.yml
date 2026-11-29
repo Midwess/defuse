@@ -197,8 +197,10 @@ jobs:
         run: |
           docker run -d --name defuse-web-smoke -p 127.0.0.1:18080:8080 \
             -e BROKER_URL=wss://broker.example.test "$IMAGE:latest"
-          trap 'docker rm -f defuse-web-smoke >/dev/null' EXIT
-          curl --fail --silent --retry 15 --retry-connrefused http://127.0.0.1:18080/defuse-config.js | grep -F 'wss://broker.example.test'
+          trap 'status=$?; if (( status != 0 )); then docker logs defuse-web-smoke; fi; docker rm -f defuse-web-smoke >/dev/null; exit "$status"' EXIT
+          curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-max-time 30 \
+            http://127.0.0.1:18080/defuse-config.js -o "$RUNNER_TEMP/web-config.js"
+          grep -F 'wss://broker.example.test' "$RUNNER_TEMP/web-config.js"
           curl --fail --silent --dump-header "$RUNNER_TEMP/web-headers" http://127.0.0.1:18080/ -o "$RUNNER_TEMP/web-index"
           grep -iF 'cross-origin-embedder-policy: require-corp' "$RUNNER_TEMP/web-headers"
           grep -iF 'cross-origin-opener-policy: same-origin' "$RUNNER_TEMP/web-headers"
