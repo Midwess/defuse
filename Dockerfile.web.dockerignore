@@ -1,0 +1,8 @@
+**
+!engine/
+!engine/web/
+!engine/web/dist/
+!engine/web/dist/**
+!web-image/
+!web-image/nginx.conf
+!web-image/runtime-config.sh
