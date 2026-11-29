@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 
 
-RUNNERS = 4
 PHASES = (
     "bulk-write", "bulk-flush", "bulk-publish", "bulk-cold-read",
     "controller-write", "controller-flush", "controller-sequential-read", "controller-repeat-read",
@@ -37,8 +36,8 @@ def merge(args):
     writer = None
 
     with (args.output / "event.csv").open("w", newline="") as output:
-        for shard in range(RUNNERS):
-            expected = args.clients * (shard + 1) // RUNNERS - args.clients * shard // RUNNERS
+        for shard in range(args.runners):
+            expected = args.clients * (shard + 1) // args.runners - args.clients * shard // args.runners
             directory = args.shards / f"defuse-benchmark-{args.attempt}-shard-{shard}"
             source = directory / "event.csv"
             passed = 0
@@ -96,13 +95,13 @@ def merge(args):
     lines = [
         "# Broker benchmark",
         "",
-        f"{passed}/{args.clients} clients completed across {RUNNERS} GitHub runners.",
+        f"{passed}/{args.clients} clients completed across {args.runners} GitHub runners.",
         "",
         "| Runner | Expected clients | Passed | Status |",
         "| ---: | ---: | ---: | --- |",
         *(f"| {shard} | {expected} | {count} | {status} |" for shard, expected, count, status in runners),
     ]
-    if len(starts) == RUNNERS:
+    if len(starts) == args.runners:
         lines += ["", f"Load start skew was {max(starts) - min(starts)} ms."]
     if phases:
         lines += [
@@ -146,4 +145,5 @@ if __name__ == "__main__":
     parser.add_argument("attempt", type=int)
     parser.add_argument("shards", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--runners", type=int, choices=(4, 8), default=4)
     raise SystemExit(0 if merge(parser.parse_args()) else 1)
