@@ -3,6 +3,10 @@ name: Web image and npm package
 on:
   workflow_dispatch:
     inputs:
+      engine_revision:
+        description: Override engine.ref with a full engine commit SHA for a web-only release
+        type: string
+        required: false
       publish_web:
         description: Publish AMD64 and ARM64 web images to Docker Hub
         type: boolean
@@ -40,8 +44,14 @@ jobs:
           persist-credentials: false
       - name: Read engine revision
         id: engine
+        env:
+          ENGINE_REVISION: ${{ inputs.engine_revision }}
         run: |
-          revision=$(cat engine.ref)
+          set -euo pipefail
+          revision="$ENGINE_REVISION"
+          if [[ -z "$revision" ]]; then
+            revision=$(cat engine.ref)
+          fi
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
       - name: Check out the private engine with the organization key
