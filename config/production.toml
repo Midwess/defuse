@@ -50,7 +50,7 @@ read_ahead = true
 
 [elastic.storage_io]
 read_concurrency = 20
-upload_concurrency = 4
+upload_concurrency = 8
 batch_bytes = 1048576
 batch_delay_ms = 2
 buffered_bytes = 8388608

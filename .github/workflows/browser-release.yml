@@ -170,7 +170,7 @@ jobs:
             if (response.status !== 404) throw new Error(`Registry check failed: HTTP ${response.status}`);
             if (!process.env.NODE_AUTH_TOKEN) throw new Error('NPM_SECRET_KEY is unavailable');
             execFileSync('npm', ['publish', tarball, '--access', 'public'], {stdio: 'inherit'});
-            for (let attempt = 0; attempt < 12; attempt++) {
+            for (let attempt = 0; attempt < 120; attempt++) {
               const published = await fetch(metadata, {cache: 'no-store'});
               if (published.ok) process.exit(0);
               if (published.status !== 404) throw new Error(`Registry check failed: HTTP ${published.status}`);
