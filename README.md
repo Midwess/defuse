@@ -58,3 +58,20 @@ Actions secret or variable if the token uses a different account.
 
 The separate [benchmark workflow](bench/railway/README.md) runs four load
 generators against a broker you specify.
+
+## Elastic CLI
+
+The [Elastic CLI release workflow](.github/workflows/elastic-cli-release.yml)
+builds Linux archives and macOS installer packages for x86-64 and ARM64. Dispatch
+it with a full engine commit SHA. Supply a public corresponding-source URL for
+that build to upload installers as Actions artifacts. Enable publishing to put
+the installers and their checksums on a GitHub Release. For collaborator builds,
+create a draft release for the CLI version and dispatch with its `draft_tag`.
+The workflow uploads installers directly to that draft.
+
+Download the installer and `SHA256SUMS` from [Releases](https://github.com/Midwess/defuse/releases).
+On Linux, extract the matching archive and run its `install.sh`. It installs
+under `~/.local` by default and accepts a `PREFIX` override. On macOS, use the
+matching unsigned `.pkg`. The mount needs FUSE 3 on Linux or macFUSE on macOS.
+
+[Mounts, stats, and cloud persistence](https://github.com/Midwess/compallm/wiki/Defuse-elastic#native-9p-mounts)

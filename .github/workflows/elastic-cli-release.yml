@@ -11,6 +11,10 @@ on:
         description: Publish installers to a GitHub Release
         type: boolean
         default: false
+      draft_tag:
+        description: Existing collaborator-only release draft to receive installers
+        type: string
+        required: false
       corresponding_source_url:
         description: Public HTTPS URL for the corresponding source of this build
         type: string
@@ -35,10 +39,15 @@ jobs:
         env:
           ENGINE_REVISION: ${{ inputs.engine_revision }}
           PUBLISH: ${{ inputs.publish }}
+          DRAFT_TAG: ${{ inputs.draft_tag }}
           SOURCE_URL: ${{ inputs.corresponding_source_url }}
         run: |
           set -euo pipefail
           [[ "$ENGINE_REVISION" =~ ^[a-f0-9]{40}$ ]]
+          if [[ -n "$DRAFT_TAG" ]]; then
+            [[ "$DRAFT_TAG" =~ ^elastic-cli-v[0-9]+(\.[0-9]+){2}$ ]]
+            [[ "$PUBLISH" == false && -z "$SOURCE_URL" ]]
+          fi
           if [[ "$PUBLISH" == true || -n "$SOURCE_URL" ]]; then
             [[ "$SOURCE_URL" =~ ^https://[^[:space:]]+$ ]]
             curl --fail --silent --show-error --location --proto =https --proto-redir =https \
@@ -70,6 +79,8 @@ jobs:
             arch: aarch64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
+    permissions:
+      contents: write
     outputs:
       version: ${{ steps.package.outputs.version }}
     env:
@@ -121,6 +132,17 @@ jobs:
           name: elastic-cli-${{ matrix.os }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/installers/*
           if-no-files-found: error
+      - name: Upload an installer to the release draft
+        if: inputs.draft_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_TAG: ${{ inputs.draft_tag }}
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$DRAFT_TAG" == "elastic-cli-v$VERSION" ]]
+          [[ "$(gh release view "$DRAFT_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == true ]]
+          gh release upload "$DRAFT_TAG" "$RUNNER_TEMP"/installers/* --repo "$GITHUB_REPOSITORY" --clobber
 
   release:
     if: github.repository == 'Midwess/defuse' && inputs.publish
