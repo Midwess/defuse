@@ -149,6 +149,14 @@ jobs:
           notes="$RUNNER_TEMP/elastic-cli-release.md"
           printf 'Engine revision %s\n\n[Corresponding source](%s)\n\nLinux requires FUSE 3. macOS requires macFUSE. The macOS packages are unsigned.\n' \
             "$REVISION" "$SOURCE_URL" > "$notes"
-          gh release create "elastic-cli-v$VERSION" "${assets[@]}" SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Elastic CLI $VERSION" --notes-file "$notes"
+          tag="elastic-cli-v$VERSION"
+          if draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
+            [[ "$draft" == true ]]
+          else
+            gh release create "$tag" --draft \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Elastic CLI $VERSION" --notes-file "$notes"
+          fi
+          gh release upload "$tag" "${assets[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --notes-file "$notes" --draft=false
