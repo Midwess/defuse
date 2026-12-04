@@ -72,6 +72,6 @@ The workflow uploads installers directly to that draft.
 Download the installer and `SHA256SUMS` from [Releases](https://github.com/Midwess/defuse/releases).
 On Linux, extract the matching archive and run its `install.sh`. It installs
 under `~/.local` by default and accepts a `PREFIX` override. On macOS, use the
-matching unsigned `.pkg`. The mount needs FUSE 3 on Linux or macFUSE on macOS.
+matching unsigned `.pkg`. Linux uses FUSE 3 and macOS uses built-in NFSv3.
 
 [Mounts, stats, and cloud persistence](https://github.com/Midwess/compallm/wiki/Defuse-elastic#native-9p-mounts)

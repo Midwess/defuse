@@ -107,11 +107,6 @@ jobs:
           echo 'CC=musl-gcc' >> "$GITHUB_ENV"
           echo 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc' >> "$GITHUB_ENV"
           echo 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc' >> "$GITHUB_ENV"
-      - name: Install macFUSE headers and libraries
-        if: matrix.os == 'macos'
-        run: |
-          brew install --cask macfuse
-          printf "PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:%s/lib/pkgconfig\n" "$(brew --prefix)" >> "$GITHUB_ENV"
       - name: Build, test the executable, and package it
         id: package
         working-directory: engine
@@ -169,7 +164,7 @@ jobs:
           assets=(elastic-cli-"$VERSION"-linux-{x86_64,aarch64}.tar.gz elastic-cli-"$VERSION"-macos-{x86_64,aarch64}.pkg)
           sha256sum "${assets[@]}" > SHA256SUMS
           notes="$RUNNER_TEMP/elastic-cli-release.md"
-          printf 'Engine revision %s\n\n[Corresponding source](%s)\n\nLinux requires FUSE 3. macOS requires macFUSE. The macOS packages are unsigned.\n' \
+          printf 'Engine revision %s\n\n[Corresponding source](%s)\n\nLinux requires FUSE 3. macOS uses built-in NFSv3. The macOS packages are unsigned.\n' \
             "$REVISION" "$SOURCE_URL" > "$notes"
           tag="elastic-cli-v$VERSION"
           if draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
