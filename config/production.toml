@@ -45,8 +45,6 @@ virtual_hosted_style_request = "false"
 
 [elastic]
 broker_url = "$DEFUSE_BROKER_URL"
-write_concurrency = 3
-read_ahead = true
 
 [elastic.storage_io]
 read_concurrency = 20
@@ -58,5 +56,4 @@ pending_submissions = 256
 
 [elastic.cache]
 dir = "${HOME}/.cache/defuse/elastic"
-disk_size_gb = 10.0
 memory_size_gb = 0.25
