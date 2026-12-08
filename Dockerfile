@@ -19,6 +19,8 @@ RUN cargo chef prepare --recipe-path /recipe.json
 FROM chef AS build
 
 COPY --from=planner /recipe.json ./recipe.json
+# The workspace patches zerofs_nfsserve to this vendored copy; the recipe skeleton omits it.
+COPY engine/crates/elastic-cli/vendor/ crates/elastic-cli/vendor/
 RUN cargo chef cook --locked --release -p defuse-broker --bin defuse-broker --features phase-timings --recipe-path recipe.json
 
 COPY engine/Cargo.toml engine/Cargo.lock ./
