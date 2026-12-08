@@ -14,9 +14,6 @@ metadata_cache_idle_secs = 60
 recovery_window_secs = 259200
 cleanup_interval_secs = 30
 
-[broker.commit_receipts]
-cleanup_interval_secs = 60
-
 [broker.reclaim]
 hot_scan_min_interval = 900
 cold_scan_interval = 86400
