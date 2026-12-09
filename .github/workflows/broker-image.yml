@@ -29,10 +29,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Railway's x86 hosts have AVX2, BMI2, FMA and MOVBE (x86-64-v3).
           - arch: amd64
             runner: ubuntu-24.04
+            rustflags: -C target-cpu=x86-64-v3
           - arch: arm64
             runner: ubuntu-24.04-arm
+            rustflags: ""
     runs-on: ${{ matrix.runner }}
     outputs:
       revision: ${{ steps.engine.outputs.revision }}
@@ -79,6 +82,7 @@ jobs:
           provenance: false
           load: true
           labels: org.opencontainers.image.revision=${{ steps.engine.outputs.revision }}
+          build-args: RUSTFLAGS=${{ matrix.rustflags }}
           tags: midwesshub/defuse-broker:sha-${{ steps.engine.outputs.revision }}-${{ matrix.arch }}
       - name: Publish the architecture image
         env:

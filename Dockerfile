@@ -10,6 +10,13 @@ RUN apt-get update \
 
 RUN cargo install cargo-chef --version 0.1.78 --locked
 
+# Speed over build time: whole-program optimization, one codegen unit, no unwinding.
+ENV CARGO_PROFILE_RELEASE_OPT_LEVEL=3 \
+    CARGO_PROFILE_RELEASE_LTO=fat \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+    CARGO_PROFILE_RELEASE_PANIC=abort \
+    CARGO_PROFILE_RELEASE_STRIP=symbols
+
 FROM chef AS planner
 
 COPY engine/Cargo.toml engine/Cargo.lock ./
@@ -17,6 +24,8 @@ COPY engine/crates/ crates/
 RUN cargo chef prepare --recipe-path /recipe.json
 
 FROM chef AS build
+# The workflow sets the CPU target per architecture.
+ARG RUSTFLAGS=""
 
 COPY --from=planner /recipe.json ./recipe.json
 # The workspace patches zerofs_nfsserve to this vendored copy; the recipe skeleton omits it.
