@@ -15,6 +15,8 @@ recovery_window_secs = 259200
 cleanup_interval_secs = 30
 
 [broker.reclaim]
+# Off while a reclamation bug that deletes live metadata is investigated.
+enabled = false
 hot_scan_min_interval = 900
 cold_scan_interval = 86400
 scan_page_min_interval = 30
