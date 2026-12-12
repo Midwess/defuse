@@ -616,11 +616,26 @@ impl Client {
                     };
                     let started = Instant::now();
                     let reply = broker.graph(query, &token).await;
-                    let mut stats = stats.lock().unwrap();
-                    match reply {
-                        Ok(GraphReply::Graph(_)) => stats.record("graph", started.elapsed()),
-                        Ok(other) => stats.error("graph", format!("unexpected reply {other:?}")),
-                        Err(error) => stats.error("graph", format!("{error:?}")),
+                    let failed = {
+                        let mut stats = stats.lock().unwrap();
+                        match reply {
+                            Ok(GraphReply::Graph(_)) => {
+                                stats.record("graph", started.elapsed());
+                                false
+                            }
+                            Ok(other) => {
+                                stats.error("graph", format!("unexpected reply {other:?}"));
+                                true
+                            }
+                            Err(error) => {
+                                stats.error("graph", format!("{error:?}"));
+                                true
+                            }
+                        }
+                    };
+                    // A failed request (a lost connection) waits before the next one.
+                    if failed {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
                     }
                 }
             }

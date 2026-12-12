@@ -117,10 +117,16 @@ async fn main() -> Result<()> {
         instant_at(start + args.phase_a_secs).saturating_duration_since(Instant::now()),
     );
     let tasks = mine.iter().map(|&index| {
-        let (plan, token, phase_a) = (plan.clone(), deadline.clone(), phase_a.clone());
+        let (plan, root, token, phase_a) = (
+            plan.clone(),
+            token.clone(),
+            deadline.clone(),
+            phase_a.clone(),
+        );
         tokio::spawn(async move {
             let connected = Instant::now();
-            let client = match Client::connect(plan, index, &token).await {
+            // The connection outlives phase A: only the work is cut at the deadline.
+            let client = match Client::connect(plan, index, &root).await {
                 Ok(client) => client,
                 Err(error) => {
                     phase_a.lock().unwrap().error("connect", error);
