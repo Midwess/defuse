@@ -1,286 +1,274 @@
-mod host;
-mod http;
-mod railway;
-mod ram;
-mod report;
-mod runner;
-mod scenario;
+//! Broker load test with real Elastic clients. Every runner of a run takes its share of
+//! the clients and follows one wall-clock timeline, so the read-pressure stages of all
+//! runners overlap: phase A (write, publish, churn, publish, read a peer back) starts at
+//! `--start-at`; stage k of the pressure starts `--phase-a-secs + k * --stage-secs` later.
 
-use anyhow::{Context, Result, ensure};
+mod client;
+mod stats;
+
+use anyhow::{Result, ensure};
 use clap::Parser;
-use hero::cancellation::{CancellationToken, FutureExtension};
-use report::{Event, Report};
+use client::{Client, Plan};
+use hero::cancellation::CancellationToken;
 use serde_json::json;
+use stats::Stats;
 use std::{
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::Duration,
+    sync::{Arc, Mutex, atomic::Ordering},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::Semaphore;
 use url::Url;
 
-const MIB: usize = 1024 * 1024;
-
 #[derive(Parser)]
-#[command(about = "Run native Elastic load tests with RAM-only content and a CSV stream")]
+#[command(about = "Load a Defuse broker with real Elastic clients")]
 struct Args {
-    #[arg(long, default_value = "midwess")]
-    project: String,
-    #[arg(long, default_value = "production")]
-    environment: String,
-    #[arg(long, default_value = "defuse-broker")]
-    service: String,
-    /// Explicit local or test endpoint. Disables Railway discovery and telemetry.
+    /// Broker WebSocket endpoint.
     #[arg(long)]
-    broker: Option<Url>,
-    /// Comma-separated client thresholds. Defaults to 50, 100, …, 2,000.
-    #[arg(long, value_delimiter = ',')]
-    clients: Vec<usize>,
-    /// Run a chosen catalog slice for diagnosis.
-    #[arg(long, value_parser = clap::value_parser!(u32).range(0..=99))]
-    scenario_offset: Option<u32>,
-    #[arg(long)]
-    seed: Option<u64>,
-    #[arg(long, default_value_t = 1_000_000_000)]
-    bytes_per_client: u64,
-    #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=8))]
-    chunk_mib: u32,
-    #[arg(long, default_value_t = 12_288, value_parser = clap::value_parser!(u32).range(16..=32768))]
-    ram_mib: u32,
-    #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u32).range(1..=1000))]
-    payload_parallelism: u32,
-    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=8))]
-    shards: u32,
+    broker: Url,
+    /// Clients across all runners.
+    #[arg(long, default_value_t = 250)]
+    clients: usize,
+    #[arg(long, default_value_t = 1)]
+    shards: usize,
     #[arg(long, default_value_t = 0)]
-    shard: u32,
-    /// Run every selected threshold even when an earlier threshold failed.
+    shard: usize,
+    /// Names this run's folders; the same on every runner.
     #[arg(long)]
-    continue_on_failure: bool,
-    /// Do not create benchmark data. Verify Railway discovery and emit an initial sample.
+    run: String,
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// Small files each client writes.
+    #[arg(long, default_value_t = 400)]
+    files: u32,
+    /// Largest small file in bytes; sizes are spread from 1 KiB up to this.
+    #[arg(long, default_value_t = 16384)]
+    small_max: u32,
+    /// Size of each client's large file.
+    #[arg(long, default_value_t = 64 << 20)]
+    large_bytes: u64,
+    /// Operations each client keeps in flight while writing and reading.
+    #[arg(long, default_value_t = 8)]
+    concurrency: usize,
+    /// Broker requests each client keeps in flight, one stage per value.
+    #[arg(long, value_delimiter = ',', default_value = "1,4,10,20,40")]
+    inflight: Vec<usize>,
+    #[arg(long, default_value_t = 60)]
+    stage_secs: u64,
+    /// Unix time phase A starts on every runner. Defaults to now.
     #[arg(long)]
-    check: bool,
-    /// Railway memory observation after clients disconnect.
-    #[arg(long, default_value_t = 420)]
-    idle_seconds: u64,
-    /// Write event.csv and summarize.md to this directory instead of streaming CSV.
+    start_at: Option<u64>,
+    /// Seconds from the start to the first pressure stage.
+    #[arg(long, default_value_t = 600)]
+    phase_a_secs: u64,
+    /// Each client's memory cache in MiB.
+    #[arg(long, default_value_t = 32)]
+    memory_mib: u32,
+    /// Leave the published trees in place.
+    #[arg(long)]
+    keep: bool,
     #[arg(long)]
     report_dir: Option<PathBuf>,
-    /// Remove a benchmark fixture named in an earlier CSV.
-    #[arg(long)]
-    cleanup_fixture: Option<String>,
+}
+
+fn unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// The instant of Unix time `at`, or now when it has passed.
+fn instant_at(at: u64) -> Instant {
+    Instant::now() + Duration::from_secs(at.saturating_sub(unix()))
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
-    let thresholds = if args.clients.is_empty() {
-        (50..=2000).step_by(50).collect()
-    } else {
-        args.clients
-    };
-    ensure!(
-        thresholds.iter().all(|&n| (1..=2000).contains(&n)),
-        "client thresholds must be 1 through 2,000"
-    );
-    ensure!(
-        !thresholds.is_empty() && thresholds.windows(2).all(|w| w[0] < w[1]),
-        "client thresholds must increase"
-    );
-    ensure!(
-        args.bytes_per_client > 0,
-        "bytes-per-client must be positive"
-    );
-    ensure!(args.shard < args.shards, "invalid shard index");
-    ensure!(
-        args.shards == 1
-            || (thresholds.len() == 1
-                && thresholds[0] >= args.shards as usize
-                && args.seed.is_some()
-                && args.cleanup_fixture.is_none()),
-        "a sharded run requires one threshold, one shared seed and at least one client per shard"
-    );
-    if let Some(name) = args.cleanup_fixture.as_ref() {
-        ensure!(
-            name.strip_prefix("defuse-railway-")
-                .is_some_and(|id| id.len() == 16 && id.bytes().all(|c| c.is_ascii_hexdigit())),
-            "cleanup requires a benchmark fixture name"
-        );
-    }
-    let http = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(45))
-        .build()?;
-    let railway = if args.broker.is_none() {
-        Some(
-            railway::Railway::discover(
-                &args.project,
-                &args.environment,
-                &args.service,
-                http.clone(),
-            )
-            .await?,
-        )
-    } else {
-        None
-    };
-    let endpoint = args
-        .broker
-        .or_else(|| railway.as_ref().map(|target| target.endpoint.clone()))
-        .unwrap();
-    ensure!(
-        matches!(endpoint.scheme(), "ws" | "wss")
-            && endpoint.host_str().is_some()
-            && endpoint.username().is_empty()
-            && endpoint.password().is_none()
-            && endpoint.query().is_none()
-            && endpoint.fragment().is_none(),
-        "broker endpoint must be ws/wss with no credentials, query, or fragment"
-    );
-    defuse_elastic_native::execution::initialize(Default::default())?;
-    let directory = args.report_dir.as_deref();
-    let (report, report_worker) = Report::new(directory)?;
-    let seed = args.seed.unwrap_or_else(rand::random);
-    report.record(Event::new("runner", "configuration", json!({
-        "thresholds":thresholds, "bytes_per_client":args.bytes_per_client,
-        "chunk_mib":args.chunk_mib, "ram_mib":args.ram_mib, "payload_parallelism":args.payload_parallelism,
-        "host":endpoint.host_str(), "scenario_count":scenario::COUNT, "seed":seed, "scenario_offset":args.scenario_offset,
-        "shards":args.shards, "shard":args.shard,
-    })));
-    if args.check {
-        let result = match railway {
-            Some(target) => target.check(&report).await,
-            None => Ok(()),
-        };
-        report.finish(report_worker)?;
-        return result;
-    }
-    let stop = CancellationToken::new();
-    let interrupt = stop.clone();
-    let signal = tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            interrupt.cancel();
-        }
+    ensure!(args.shard < args.shards, "invalid shard");
+    ensure!(args.clients >= args.shards, "fewer clients than runners");
+    ensure!(!args.inflight.is_empty(), "no pressure stages");
+    let mine: Vec<usize> = (0..args.clients)
+        .filter(|client| client % args.shards == args.shard)
+        .collect();
+    let start = args.start_at.unwrap_or_else(unix);
+    let late = unix().saturating_sub(start);
+    tokio::time::sleep_until(instant_at(start).into()).await;
+    let plan = Arc::new(Plan {
+        broker: args.broker.clone(),
+        run: args.run.clone(),
+        seed: args.seed,
+        files: args.files,
+        small_max: args.small_max,
+        large: args.large_bytes,
+        concurrency: args.concurrency,
+        memory_mib: args.memory_mib,
     });
-    let monitor_stop = CancellationToken::new();
-    let host_monitor = cfg!(target_os = "linux").then(|| {
-        tokio::spawn(host::monitor(
-            report.clone(),
-            monitor_stop.clone(),
-            args.shard,
-        ))
-    });
-    let idle_deadline = Arc::new(AtomicU64::new(0));
-    let monitor = railway.map(|target| {
-        tokio::spawn(target.monitor(report.clone(), monitor_stop.clone(), idle_deadline.clone()))
-    });
-    let runner = runner::Runner {
-        report: report.clone(),
-        endpoint,
-        http,
-        budget: ram::RamIo::budget(args.ram_mib as usize * MIB),
-        payload: Semaphore::new(args.payload_parallelism as usize),
-        bytes: args.bytes_per_client,
-        chunk: args.chunk_mib as usize * MIB,
-        seed,
-        scenario_offset: args.scenario_offset.map(|offset| offset as usize),
-        shards: args.shards as usize,
-        shard: args.shard as usize,
-        connection: AtomicU64::new(0),
-    };
-    let mut failure = None;
-    if let Some(name) = args.cleanup_fixture {
-        failure = runner.cleanup(&name).await.err();
-        let mut row = Event::new(
-            "runner",
-            "cleanup",
-            json!({"fixture":name,"error":failure.as_ref().map(|error| report::safe_error(error))}),
-        );
-        row.status = if failure.is_some() { "failed" } else { "ok" };
-        report.record(row);
-    } else {
-        for count in thresholds {
-            if stop.is_cancelled() {
-                break;
-            }
-            if let Err(error) = runner.threshold(count, &stop).await {
-                eprintln!("Threshold {count}: {}", report::safe_error(&error));
-                failure = Some(error);
-                if !args.continue_on_failure {
-                    break;
+    let token = CancellationToken::new();
+    let progress = |what: &str| eprintln!("[shard {}] {} {what}", args.shard, unix());
+    progress(&format!("phase A: {} clients, {late} s late", mine.len()));
+
+    // Phase A: connect, write and publish, churn and publish.
+    let started = Instant::now();
+    let phase_a = Arc::new(Mutex::new(Stats::default()));
+    let tasks = mine.iter().map(|&index| {
+        let (plan, token, phase_a) = (plan.clone(), token.clone(), phase_a.clone());
+        tokio::spawn(async move {
+            let connected = Instant::now();
+            let client = match Client::connect(plan, index, &token).await {
+                Ok(client) => client,
+                Err(error) => {
+                    phase_a.lock().unwrap().error("connect", error);
+                    return None;
                 }
+            };
+            phase_a
+                .lock()
+                .unwrap()
+                .record("connect", connected.elapsed());
+            let client = Arc::new(client);
+            let worked = async {
+                client.build(&token).await?;
+                client.churn(&token).await
             }
-        }
-    }
-    if let Some(monitor) = monitor {
-        let idle_at = report::now();
-        if args.idle_seconds > 0 {
-            idle_deadline.store(
-                idle_at.saturating_add(args.idle_seconds.saturating_mul(1000)),
-                Ordering::Release,
-            );
-        }
-        report.record(Event::new(
-            "runner",
-            "idle-start",
-            json!({"seconds":args.idle_seconds,"after":idle_at}),
-        ));
-        let _ = tokio::time::sleep(Duration::from_secs(args.idle_seconds))
-            .with_cancel(&stop)
             .await;
-        report.record(Event::new(
-            "runner",
-            "idle-end",
-            json!({"seconds":(report::now()-idle_at)/1000}),
-        ));
-        if args.idle_seconds > 0 && !stop.is_cancelled() {
-            let _ = tokio::time::sleep(Duration::from_secs(60))
-                .with_cancel(&stop)
-                .await;
+            if let Err(error) = worked {
+                phase_a.lock().unwrap().error("phase A", error);
+            }
+            Some(client)
+        })
+    });
+    let clients: Vec<Arc<Client>> = futures_util::future::join_all(tasks)
+        .await
+        .into_iter()
+        .filter_map(|task| task.ok().flatten())
+        .collect();
+    let written_secs = started.elapsed().as_secs_f64();
+    progress(&format!(
+        "wrote and published in {written_secs:.1} s; verifying peers"
+    ));
+
+    // Each client reads the next client's tree, which is published by now.
+    let verified = Instant::now();
+    let reads = clients.iter().enumerate().map(|(k, client)| {
+        let peer = clients[(k + 1) % clients.len()].index;
+        let (client, token) = (client.clone(), token.clone());
+        tokio::spawn(async move { client.verify(peer, &token).await })
+    });
+    let mut folders = Vec::new();
+    let mut verify_errors = Stats::default();
+    for result in futures_util::future::join_all(reads).await {
+        match result {
+            Ok(Ok(found)) => folders.extend(found),
+            Ok(Err(error)) => verify_errors.error("verify", error),
+            Err(error) => verify_errors.error("verify", error),
         }
-        monitor_stop.cancel();
-        let checked = monitor
-            .await
-            .context("join Railway telemetry")
-            .and_then(|result| result);
-        if let Err(error) = checked {
-            let mut event = Event::new(
-                "railway",
-                "telemetry-result",
-                json!({"error":report::safe_error(&error)}),
+    }
+    let verify_secs = verified.elapsed().as_secs_f64();
+    let folders = Arc::new(folders);
+    progress(&format!(
+        "verified in {verify_secs:.1} s; {} folders for pressure",
+        folders.len()
+    ));
+
+    // Read pressure, one stage per in-flight count, on the shared timeline.
+    let mut stages = Vec::new();
+    let mut at = instant_at(start + args.phase_a_secs).max(Instant::now());
+    for &per_client in &args.inflight {
+        tokio::time::sleep_until(at.into()).await;
+        let until = at + Duration::from_secs(args.stage_secs);
+        let began = unix();
+        progress(&format!("stage: {per_client} in flight per client"));
+        let stage = Arc::new(Mutex::new(Stats::default()));
+        let tasks = clients.iter().map(|client| {
+            let (client, folders, stage, token) = (
+                client.clone(),
+                folders.clone(),
+                stage.clone(),
+                token.clone(),
             );
-            event.status = "failed";
-            report.record(event);
-            failure.get_or_insert(error);
+            tokio::spawn(async move {
+                if let Err(error) = client
+                    .pressure(folders, per_client, until, stage.clone(), &token)
+                    .await
+                {
+                    stage.lock().unwrap().error("pressure", error);
+                }
+            })
+        });
+        futures_util::future::join_all(tasks).await;
+        let stats = stage.lock().unwrap().clone();
+        stages.push(json!({
+            "per_client": per_client,
+            "planned_total": per_client * args.clients,
+            "clients_here": clients.len(),
+            "started_unix": began,
+            "secs": args.stage_secs,
+            "stats": stats.to_json(),
+        }));
+        at = until;
+    }
+
+    // Removal, published, unless the trees are kept.
+    let cleanup = Arc::new(Mutex::new(Stats::default()));
+    if !args.keep {
+        progress("removing the trees");
+        let tasks = clients.iter().map(|client| {
+            let (client, cleanup, token) = (client.clone(), cleanup.clone(), token.clone());
+            tokio::spawn(async move {
+                if let Err(error) = client.clean(&token).await {
+                    cleanup.lock().unwrap().error("clean", error);
+                }
+            })
+        });
+        futures_util::future::join_all(tasks).await;
+    }
+    let mut work = phase_a.lock().unwrap().clone();
+    work.merge(&verify_errors);
+    let mut written = 0;
+    let mut read = 0;
+    let mut mismatches = 0;
+    for client in &clients {
+        work.merge(&client.stats.lock().unwrap());
+        written += client.written.load(Ordering::Relaxed);
+        read += client.read.load(Ordering::Relaxed);
+        mismatches += client.mismatches.load(Ordering::Relaxed);
+    }
+    futures_util::future::join_all(clients.iter().map(|client| client.close(&token))).await;
+
+    let report = json!({
+        "shard": args.shard,
+        "shards": args.shards,
+        "clients": args.clients,
+        "clients_here": mine.len(),
+        "connected_here": clients.len(),
+        "late_secs": late,
+        "run": args.run,
+        "files": args.files,
+        "large_bytes": args.large_bytes,
+        "phase_a_secs": written_secs,
+        "verify_secs": verify_secs,
+        "bytes_written": written,
+        "bytes_read": read,
+        "mismatches": mismatches,
+        "work": work.to_json(),
+        "cleanup": cleanup.lock().unwrap().to_json(),
+        "stages": stages,
+    });
+    let text = serde_json::to_string_pretty(&report)?;
+    match &args.report_dir {
+        Some(dir) => {
+            std::fs::create_dir_all(dir)?;
+            std::fs::write(dir.join(format!("shard-{}.json", args.shard)), &text)?;
         }
+        None => println!("{text}"),
     }
-    if let Some(host_monitor) = host_monitor {
-        monitor_stop.cancel();
-        host_monitor
-            .await
-            .context("join benchmark host telemetry")?;
-    }
-    signal.abort();
-    let mut end = Event::new(
-        "runner",
-        "benchmark-result",
-        json!({
-            "interrupted":stop.is_cancelled(), "error":failure.as_ref().map(|error| report::safe_error(error)),
-        }),
-    );
-    end.status = if failure.is_some() || stop.is_cancelled() {
-        "failed"
-    } else {
-        "ok"
-    };
-    report.record(end);
-    report.finish(report_worker)?;
-    ensure!(!stop.is_cancelled(), "benchmark interrupted");
-    if let Some(error) = failure {
-        return Err(error);
-    }
+    progress(&format!(
+        "done: {} clients, {:.0} MB written, {:.0} MB read, {mismatches} mismatches",
+        clients.len(),
+        written as f64 / 1e6,
+        read as f64 / 1e6
+    ));
+    ensure!(mismatches == 0, "{mismatches} contents did not match");
     Ok(())
 }

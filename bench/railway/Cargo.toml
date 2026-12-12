@@ -7,19 +7,15 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
-async-channel.workspace = true
-async-trait.workspace = true
 bytes.workspace = true
 clap.workspace = true
-chrono = { version = "0.4", default-features = false, features = ["std"] }
-defuse-elastic = { workspace = true, features = ["rpc-observer"] }
+defuse-broker-protocol.workspace = true
 defuse-elastic-native.workspace = true
 futures-util.workspace = true
 hero.workspace = true
 rand.workspace = true
-reqwest = { workspace = true, features = ["json", "stream", "rustls"] }
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "signal"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "macros"] }
 url.workspace = true
 
 [lints]

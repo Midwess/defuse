@@ -1,149 +1,140 @@
-import argparse
-from collections import Counter, defaultdict
-import csv
+#!/usr/bin/env python3
+"""Merge the runners' shard-*.json reports into report.json and summarize.md.
+
+Usage: merge-reports.py <directory with shard reports, searched recursively> <output directory>
+Exits non-zero when a runner is missing, a content check failed, or a stage had errors.
+"""
+import glob
 import json
-from pathlib import Path
+import os
+import sys
 
 
-PHASES = (
-    "bulk-write", "bulk-flush", "bulk-publish", "bulk-cold-read",
-    "controller-write", "controller-flush", "controller-sequential-read", "controller-repeat-read",
-)
-MIB = 1024 * 1024
+def merge_histograms(histograms):
+    total = {"count": 0, "sum_us": 0, "max_us": 0, "buckets": {}}
+    for h in histograms:
+        total["count"] += h["count"]
+        total["sum_us"] += h["sum_us"]
+        total["max_us"] = max(total["max_us"], h["max_us"])
+        for bucket, n in h["buckets"].items():
+            total["buckets"][bucket] = total["buckets"].get(bucket, 0) + n
+    return total
 
 
-def latency_bucket(micros):
-    width = 1 << max(0, micros.bit_length() - 4)
-    return micros | (width - 1)
+def percentile(h, p):
+    """The upper edge of the bucket holding the p-th percentile, in milliseconds."""
+    if h["count"] == 0:
+        return None
+    rank, seen = p / 100 * h["count"], 0
+    for bucket in sorted(h["buckets"], key=int):
+        seen += h["buckets"][bucket]
+        if seen >= rank:
+            return min(2 ** ((int(bucket) + 1) / 8), h["max_us"]) / 1000
+    return h["max_us"] / 1000
 
 
-def percentile(buckets, percent):
-    rank = (buckets.total() * percent + 99) // 100
-    for bucket, count in sorted(buckets.items()):
-        rank -= count
-        if rank <= 0:
-            return bucket / 1000
-    return 0
+def merge_stats(stats):
+    ops, errors = {}, {}
+    for s in stats:
+        for op, h in s["ops"].items():
+            ops.setdefault(op, []).append(h)
+        for error, n in s["errors"].items():
+            errors[error] = errors.get(error, 0) + n
+    return {"ops": {op: merge_histograms(hs) for op, hs in ops.items()}, "errors": errors}
 
 
-def merge(args):
-    args.output.mkdir(parents=True, exist_ok=True)
-    phases = {}
-    latency = defaultdict(Counter)
-    rejected = Counter()
-    runners = []
-    starts = []
-    writer = None
+def ms(value):
+    return "–" if value is None else f"{value:,.1f}"
 
-    with (args.output / "event.csv").open("w", newline="") as output:
-        for shard in range(args.runners):
-            expected = args.clients * (shard + 1) // args.runners - args.clients * shard // args.runners
-            directory = args.shards / f"defuse-benchmark-{args.attempt}-shard-{shard}"
-            source = directory / "event.csv"
-            passed = 0
-            status = "missing report"
-            if not source.is_file():
-                runners.append((shard, expected, passed, status))
-                continue
 
-            completed = False
-            result = None
-            with source.open(newline="") as events:
-                reader = csv.DictReader(events)
-                if not reader.fieldnames:
-                    runners.append((shard, expected, passed, "empty report"))
-                    continue
-                if writer is None:
-                    writer = csv.DictWriter(output, fieldnames=["shard", *reader.fieldnames])
-                    writer.writeheader()
-                for event in reader:
-                    writer.writerow({"shard": shard, **event})
-                    source_name = event["source"]
-                    name = event["event"]
-                    if source_name == "runner":
-                        if name == "benchmark-result":
-                            result = event["status"]
-                        if int(event["clients"]) != args.clients:
-                            continue
-                        if name == "load-start":
-                            starts.append(int(event["utc_ms"]))
-                        if name == "threshold-result":
-                            counts = json.loads(event["details_json"])
-                            passed = counts["passed"]
-                            completed = passed == expected and counts["failed"] == 0
-                    elif int(event["clients"]) != args.clients:
-                        continue
-                    elif source_name == "elastic" and event["status"] == "ok" and name in PHASES:
-                        end = int(event["utc_ms"]) * 1000
-                        start = end - int(event["elapsed_us"])
-                        phase = phases.setdefault(name, [0, 0, start, end])
-                        phase[0] += int(event["bytes"])
-                        phase[1] += 1
-                        phase[2] = min(phase[2], start)
-                        phase[3] = max(phase[3], end)
-                    elif source_name == "broker-client" and name == "reply":
-                        details = json.loads(event["details_json"])
-                        operation = details["operation"]
-                        if event["status"] == "ok":
-                            latency[operation][latency_bucket(int(event["elapsed_us"]))] += 1
-                        elif details.get("rejection"):
-                            rejected[operation, details["rejection"]] += 1
-            status = "passed" if result == "ok" and completed else "failed or incomplete"
-            runners.append((shard, expected, passed, status))
+def table(ops):
+    lines = ["| Operation | Count | Mean ms | p50 | p90 | p99 | Max |", "|---|---:|---:|---:|---:|---:|---:|"]
+    for op, h in sorted(ops.items()):
+        mean = h["sum_us"] / h["count"] / 1000 if h["count"] else None
+        lines.append(
+            f"| {op} | {h['count']:,} | {ms(mean)} | {ms(percentile(h, 50))} | {ms(percentile(h, 90))} "
+            f"| {ms(percentile(h, 99))} | {ms(h['max_us'] / 1000)} |"
+        )
+    return lines
 
-    passed = sum(row[2] for row in runners)
+
+def main():
+    source, output = sys.argv[1], sys.argv[2]
+    reports = [json.load(open(path)) for path in glob.glob(os.path.join(source, "**", "shard-*.json"), recursive=True)]
+    if not reports:
+        print("no shard reports", file=sys.stderr)
+        return 1
+    shards = reports[0]["shards"]
+    present = sorted(r["shard"] for r in reports)
+    work = merge_stats(r["work"] for r in reports)
+    stages = []
+    for k, stage in enumerate(reports[0]["stages"]):
+        parts = [r["stages"][k] for r in reports if k < len(r["stages"])]
+        stats = merge_stats(p["stats"] for p in parts)
+        graph = stats["ops"].get("graph", {"count": 0, "sum_us": 0, "max_us": 0, "buckets": {}})
+        clients = sum(p["clients_here"] for p in parts)
+        stages.append({
+            "per_client": stage["per_client"],
+            "in_flight": stage["per_client"] * clients,
+            "clients": clients,
+            "secs": stage["secs"],
+            "requests": graph["count"],
+            "per_second": graph["count"] / stage["secs"],
+            "errors": sum(stats["errors"].values()),
+            "stats": stats,
+            "started": sorted(p["started_unix"] for p in parts),
+        })
+    combined = {
+        "runners": f"{len(reports)}/{shards}",
+        "missing_runners": sorted(set(range(shards)) - set(present)),
+        "clients": reports[0]["clients"],
+        "connected": sum(r["connected_here"] for r in reports),
+        "late_secs": max(r["late_secs"] for r in reports),
+        "bytes_written": sum(r["bytes_written"] for r in reports),
+        "bytes_read": sum(r["bytes_read"] for r in reports),
+        "mismatches": sum(r["mismatches"] for r in reports),
+        "phase_a_secs": max(r["phase_a_secs"] for r in reports),
+        "verify_secs": max(r["verify_secs"] for r in reports),
+        "work": work,
+        "stages": stages,
+    }
+    os.makedirs(output, exist_ok=True)
+    json.dump(combined, open(os.path.join(output, "report.json"), "w"), indent=2)
+
     lines = [
-        "# Broker benchmark",
+        f"# Broker benchmark: {combined['connected']}/{combined['clients']} clients on {combined['runners']} runners",
         "",
-        f"{passed}/{args.clients} clients completed across {args.runners} GitHub runners.",
-        "",
-        "| Runner | Expected clients | Passed | Status |",
-        "| ---: | ---: | ---: | --- |",
-        *(f"| {shard} | {expected} | {count} | {status} |" for shard, expected, count, status in runners),
+        f"- Written {combined['bytes_written'] / 1e9:,.2f} GB, read back {combined['bytes_read'] / 1e9:,.2f} GB, "
+        f"**{combined['mismatches']} content mismatches**.",
+        f"- Phase A (write, publish, churn, publish) took up to {combined['phase_a_secs']:,.0f} s per runner; "
+        f"reading peers back up to {combined['verify_secs']:,.0f} s. Latest runner start: {combined['late_secs']} s late.",
     ]
-    if len(starts) == args.runners:
-        lines += ["", f"Load start skew was {max(starts) - min(starts)} ms."]
-    if phases:
-        lines += [
-            "",
-            "Throughput uses the shared time window for each phase.",
-            "",
-            "| Phase | Operations | MiB | MiB/s |",
-            "| --- | ---: | ---: | ---: |",
-        ]
-        for name in PHASES:
-            if name in phases:
-                total, operations, start, end = phases[name]
-                mib = total / MIB
-                rate = f"{mib * 1_000_000 / (end - start):.2f}" if end > start else "—"
-                lines.append(f"| {name} | {operations} | {mib:.2f} | {rate} |")
-    if latency:
-        lines += [
-            "",
-            "Broker latency covers successful replies. Percentiles use histogram bucket upper bounds.",
-            "",
-            "| Request | Samples | p50 ms | p95 ms | p99 ms |",
-            "| --- | ---: | ---: | ---: | ---: |",
-        ]
-        for operation, buckets in sorted(latency.items()):
-            results = " | ".join(f"{percentile(buckets, p):.3f}" for p in (50, 95, 99))
-            lines.append(f"| {operation} | {buckets.total()} | {results} |")
-    if rejected:
-        lines += [
-            "",
-            "| Request | Rejection | Replies |",
-            "| --- | --- | ---: |",
-            *(f"| {operation} | {code} | {count} |" for (operation, code), count in sorted(rejected.items())),
-        ]
-    (args.output / "summarize.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return all(row[3] == "passed" for row in runners)
+    if combined["missing_runners"]:
+        lines.append(f"- **Missing runners: {combined['missing_runners']}**")
+    lines += ["", "## Read pressure (broker graph requests)", "",
+              "| In flight | Clients | Requests | Per second | Mean ms | p50 | p99 | Max | Errors | Start spread s |",
+              "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for s in stages:
+        g = s["stats"]["ops"].get("graph", {"count": 0, "sum_us": 0, "max_us": 0, "buckets": {}})
+        mean = g["sum_us"] / g["count"] / 1000 if g["count"] else None
+        spread = s["started"][-1] - s["started"][0] if s["started"] else 0
+        lines.append(
+            f"| {s['in_flight']:,} | {s['clients']} | {s['requests']:,} | {s['per_second']:,.0f} | {ms(mean)} "
+            f"| {ms(percentile(g, 50))} | {ms(percentile(g, 99))} | {ms(g['max_us'] / 1000)} | {s['errors']:,} | {spread} |"
+        )
+    lines += ["", "## Client work", ""] + table(work["ops"])
+    errors = dict(work["errors"])
+    for s in stages:
+        for e, n in s["stats"]["errors"].items():
+            errors[f"[{s['in_flight']} in flight] {e}"] = errors.get(f"[{s['in_flight']} in flight] {e}", 0) + n
+    if errors:
+        lines += ["", "## Errors", "", "| Count | Error |", "|---:|---|"]
+        lines += [f"| {n:,} | {e} |" for e, n in sorted(errors.items(), key=lambda x: -x[1])[:40]]
+    open(os.path.join(output, "summarize.md"), "w").write("\n".join(lines) + "\n")
+    print("\n".join(lines))
+    failed = combined["missing_runners"] or combined["mismatches"] or any(s["errors"] for s in stages)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("clients", type=int)
-    parser.add_argument("attempt", type=int)
-    parser.add_argument("shards", type=Path)
-    parser.add_argument("output", type=Path)
-    parser.add_argument("--runners", type=int, choices=(4, 8), default=4)
-    raise SystemExit(0 if merge(parser.parse_args()) else 1)
+    sys.exit(main())
