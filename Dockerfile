@@ -4,8 +4,7 @@ FROM rust:1.100-bookworm AS chef
 WORKDIR /build
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends cmake libjemalloc2 \
-    && install -D -m 0755 "$(dpkg-query -L libjemalloc2 | sed -n '/\/libjemalloc\.so\.2$/p')" /out/libjemalloc.so.2 \
+    && apt-get install -y --no-install-recommends cmake \
     && rm -rf /var/lib/apt/lists/*
 
 RUN cargo install cargo-chef --version 0.1.78 --locked
@@ -40,12 +39,10 @@ RUN cargo build --locked --release -p defuse-broker --bin defuse-broker --featur
 FROM gcr.io/distroless/cc-debian12:nonroot
 
 COPY --from=build /out/defuse-broker /usr/local/bin/defuse-broker
-COPY --from=chef /out/libjemalloc.so.2 /usr/local/lib/libjemalloc.so.2
 COPY engine/LICENSES/AGPL-3.0-only.txt /usr/share/licenses/defuse-broker/LICENSE
+COPY engine/LICENSES/jemalloc-BSD-2-Clause.txt /usr/share/licenses/defuse-broker/jemalloc-BSD-2-Clause.txt
 
 ENV HOME=/home/nonroot
-ENV LD_PRELOAD=/usr/local/lib/libjemalloc.so.2
-ENV MALLOC_CONF=narenas:4,background_thread:true,dirty_decay_ms:500,muzzy_decay_ms:0,tcache_max:1024
 WORKDIR /etc/defuse
 COPY config/production.toml /etc/defuse/config/production.toml
 USER 65532:65532
