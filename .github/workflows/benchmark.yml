@@ -40,6 +40,10 @@ on:
         description: Seconds from the start to the first pressure stage
         type: number
         default: 900
+      keep:
+        description: Keep each client's published tree, so storage grows run after run
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -130,14 +134,17 @@ jobs:
           LARGE: ${{ inputs.large_bytes }}
           START_AT: ${{ needs.plan.outputs.start_at }}
           PHASE_A_SECS: ${{ inputs.phase_a_secs }}
+          KEEP: ${{ inputs.keep }}
         run: |
           ulimit -n 65536
+          keep=""
+          if [ "$KEEP" = "true" ]; then keep="--keep"; fi
           engine/target/release/defuse-bench-railway \
             --broker "$BROKER_URL" --clients "$CLIENTS" --shards "$RUNNERS" --shard "$SHARD" \
             --run "gh${GITHUB_RUN_ID}a${GITHUB_RUN_ATTEMPT}" --seed "$GITHUB_RUN_ID" \
             --files "$FILES" --large-bytes "$LARGE" --inflight "$INFLIGHT" --stage-secs "$STAGE_SECS" \
             --start-at "$START_AT" --phase-a-secs "$PHASE_A_SECS" \
-            --report-dir "$RUNNER_TEMP/defuse-benchmark"
+            --report-dir "$RUNNER_TEMP/defuse-benchmark" $keep
       - uses: actions/upload-artifact@v7
         if: always()
         with:
