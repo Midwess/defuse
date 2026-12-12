@@ -321,8 +321,23 @@ impl Client {
 
     async fn publish(&self, op: &str, token: &CancellationToken) -> Result<()> {
         self.timed(op, async {
-            self.runtime.commit(token).await.map_err(err)?;
-            Ok(())
+            match self.runtime.commit(token).await {
+                Ok(_) => Ok(()),
+                // A conflict reports what failed by code, not the draft's ids.
+                Err(defuse_elastic_native::Error::Conflict { report }) => {
+                    let codes: BTreeSet<String> = report
+                        .conflicts
+                        .iter()
+                        .map(|conflict| format!("{:?}", conflict.code))
+                        .collect();
+                    Err(anyhow!(
+                        "Conflict: {} failed, {} published, codes {codes:?}",
+                        report.failed_count,
+                        report.completed_count
+                    ))
+                }
+                Err(error) => Err(err(error)),
+            }
         })
         .await
     }
