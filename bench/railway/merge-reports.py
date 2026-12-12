@@ -89,6 +89,7 @@ def main():
         "missing_runners": sorted(set(range(shards)) - set(present)),
         "clients": reports[0]["clients"],
         "connected": sum(r["connected_here"] for r in reports),
+        "completed": sum(r.get("completed_here", 0) for r in reports),
         "late_secs": max(r["late_secs"] for r in reports),
         "bytes_written": sum(r["bytes_written"] for r in reports),
         "bytes_read": sum(r["bytes_read"] for r in reports),
@@ -104,6 +105,8 @@ def main():
     lines = [
         f"# Broker benchmark: {combined['connected']}/{combined['clients']} clients on {combined['runners']} runners",
         "",
+        f"- {combined['completed']} of {combined['connected']} clients completed both publications; "
+        "only their trees are read back.",
         f"- Written {combined['bytes_written'] / 1e9:,.2f} GB, read back {combined['bytes_read'] / 1e9:,.2f} GB, "
         f"**{combined['mismatches']} content mismatches**.",
         f"- Phase A (write, publish, churn, publish) took up to {combined['phase_a_secs']:,.0f} s per runner; "

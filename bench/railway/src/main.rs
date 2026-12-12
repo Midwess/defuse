@@ -108,11 +108,16 @@ async fn main() -> Result<()> {
     let progress = |what: &str| eprintln!("[shard {}] {} {what}", args.shard, unix());
     progress(&format!("phase A: {} clients, {late} s late", mine.len()));
 
-    // Phase A: connect, write and publish, churn and publish.
+    // Phase A: connect, write and publish, churn and publish, each client by the first
+    // pressure stage at the latest: past it the client's work is cancelled.
     let started = Instant::now();
     let phase_a = Arc::new(Mutex::new(Stats::default()));
+    let deadline = token.child_token();
+    deadline.cancel_after(
+        instant_at(start + args.phase_a_secs).saturating_duration_since(Instant::now()),
+    );
     let tasks = mine.iter().map(|&index| {
-        let (plan, token, phase_a) = (plan.clone(), token.clone(), phase_a.clone());
+        let (plan, token, phase_a) = (plan.clone(), deadline.clone(), phase_a.clone());
         tokio::spawn(async move {
             let connected = Instant::now();
             let client = match Client::connect(plan, index, &token).await {
@@ -132,8 +137,12 @@ async fn main() -> Result<()> {
                 client.churn(&token).await
             }
             .await;
-            if let Err(error) = worked {
-                phase_a.lock().unwrap().error("phase A", error);
+            match worked {
+                Ok(()) => client.completed.store(true, Ordering::Release),
+                Err(_) if token.is_cancelled() => {
+                    phase_a.lock().unwrap().error("phase A", "timed out")
+                }
+                Err(error) => phase_a.lock().unwrap().error("phase A", error),
             }
             Some(client)
         })
@@ -148,13 +157,23 @@ async fn main() -> Result<()> {
         "wrote and published in {written_secs:.1} s; verifying peers"
     ));
 
-    // Each client reads the next client's tree, which is published by now.
+    // Each client reads the next complete client's tree, published by now. A client whose
+    // publications failed is never read: its tree is not the expected one.
+    let complete: Vec<usize> = clients
+        .iter()
+        .filter(|client| client.completed.load(Ordering::Acquire))
+        .map(|client| client.index)
+        .collect();
     let verified = Instant::now();
-    let reads = clients.iter().enumerate().map(|(k, client)| {
-        let peer = clients[(k + 1) % clients.len()].index;
-        let (client, token) = (client.clone(), token.clone());
-        tokio::spawn(async move { client.verify(peer, &token).await })
-    });
+    let reads = clients
+        .iter()
+        .enumerate()
+        .filter(|_| !complete.is_empty())
+        .map(|(k, client)| {
+            let peer = complete[(k + 1) % complete.len()];
+            let (client, token) = (client.clone(), token.clone());
+            tokio::spawn(async move { client.verify(peer, &token).await })
+        });
     let mut folders = Vec::new();
     let mut verify_errors = Stats::default();
     for result in futures_util::future::join_all(reads).await {
@@ -242,6 +261,7 @@ async fn main() -> Result<()> {
         "clients": args.clients,
         "clients_here": mine.len(),
         "connected_here": clients.len(),
+        "completed_here": complete.len(),
         "late_secs": late,
         "run": args.run,
         "files": args.files,

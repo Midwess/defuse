@@ -203,6 +203,8 @@ pub struct Client {
     pub written: std::sync::atomic::AtomicU64,
     pub read: std::sync::atomic::AtomicU64,
     pub mismatches: std::sync::atomic::AtomicU64,
+    /// Both publications succeeded, so the published tree is the model's.
+    pub completed: std::sync::atomic::AtomicBool,
 }
 
 impl Client {
@@ -249,6 +251,7 @@ impl Client {
             written: Default::default(),
             read: Default::default(),
             mismatches: Default::default(),
+            completed: Default::default(),
         })
     }
 
