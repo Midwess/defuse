@@ -363,8 +363,10 @@ impl Client {
                     .await
             })
             .buffer_unordered(self.plan.concurrency)
-            .for_each(|_| async {})
-            .await;
+            .collect::<Vec<Result<()>>>()
+            .await
+            .into_iter()
+            .collect::<Result<()>>()?;
         self.timed("large write", async {
             let fs = self.fs();
             let node = fs
@@ -396,7 +398,7 @@ impl Client {
     }
 
     /// Rewrites, renames, unlinks and adds files, rewrites part of the large file, and
-    /// publishes again.
+    /// publishes again. Any failed step fails the churn: the model holds only if all ran.
     pub async fn churn(&self, token: &CancellationToken) -> Result<()> {
         let model = &self.model;
         let top = self.lookup(self.fs().root(), &model.top, token).await?;
@@ -449,8 +451,10 @@ impl Client {
                 }
             })
             .buffer_unordered(self.plan.concurrency)
-            .for_each(|_: Result<()>| async {})
-            .await;
+            .collect::<Vec<Result<()>>>()
+            .await
+            .into_iter()
+            .collect::<Result<()>>()?;
         stream::iter(model.added.clone())
             .map(|file: Small| async move {
                 let folder = folders[file.folder as usize];
@@ -458,8 +462,10 @@ impl Client {
                     .await
             })
             .buffer_unordered(self.plan.concurrency)
-            .for_each(|_| async {})
-            .await;
+            .collect::<Vec<Result<()>>>()
+            .await
+            .into_iter()
+            .collect::<Result<()>>()?;
         self.timed("large rewrite", async {
             let fs = self.fs();
             let large = self.lookup(top, LARGE, token).await?;
