@@ -28,9 +28,11 @@ environment variables through your container host or an environment file.
 | `AWS_DEFAULT_REGION` | Region expected by the storage provider |
 | `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` | S3 credentials for the volume |
 
-The broker image uses [production.toml](config/production.toml). Mount persistent
-storage at `/home/nonroot/.local/share/defuse/wal` and make it writable by UID
-65532. Start the published image with your environment file and a persistent volume.
+The broker image uses [production.toml](config/production.toml). The broker keeps
+its metadata database on a persistent volume: mount it at
+`/home/nonroot/.local/share/defuse/wal` and make it writable by UID 65532. On first
+start with an empty volume, the broker copies an existing metadata database from the
+bucket. Start the published image with your environment file and a persistent volume.
 
 ```sh
 docker run --rm -p 7200:7200 --env-file .env \

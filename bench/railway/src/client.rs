@@ -336,7 +336,15 @@ impl Client {
                         report.completed_count
                     ))
                 }
-                Err(error) => Err(err(error)),
+                Err(error) => {
+                    // The draft may still be open on the broker: discard it, so a failed
+                    // run leaves nothing for the recovery window to keep.
+                    let cleanup = CancellationToken::timeout(Duration::from_secs(30));
+                    if let Err(discard) = self.fs().discard(&cleanup).await {
+                        eprintln!("Discarding the draft after a failed publish failed: {discard}");
+                    }
+                    Err(err(error))
+                }
             }
         })
         .await

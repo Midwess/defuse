@@ -3,7 +3,7 @@ http_connection_limit = 512
 websocket_session_limit = 2048
 listen = "$DEFUSE_BROKER_LISTEN"
 manifest_poll_interval_secs = 5
-flush_interval_secs = 15
+flush_interval_ms = 1000
 metadata_compaction_parallelism = 2
 compression = "zstd"
 metadata_cache_min_mib = 32
@@ -27,8 +27,8 @@ repack_min_dead_percent = 80
 repack_small_segments = false
 
 [broker.persistent]
+# Holds the metadata database. The path is the volume's existing mount point.
 data_dir = "${HOME}/.local/share/defuse/wal"
-wal_flush_interval_ms = 1000
 
 [broker.storage]
 url = "$DEFUSE_S3_URL"
